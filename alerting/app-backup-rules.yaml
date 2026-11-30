@@ -1,0 +1,17 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: app-backup-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: app-backup.rules
+      rules:
+        - alert: AppProdBackupStale
+          expr: (time() - app_db_backup_last_success_timestamp_seconds{host="prod-host"}) > 26 * 3600 or absent(app_db_backup_last_success_timestamp_seconds{host="prod-host"})
+          for: 15m
+          labels: { severity: warning, team: app, service: app-prod }
+          annotations:
+            summary: "App database backup has not succeeded in over 26 hours"

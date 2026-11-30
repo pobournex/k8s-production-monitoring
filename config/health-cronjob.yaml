@@ -1,0 +1,29 @@
+# Probes the app's health endpoint every 5 minutes from inside the cluster.
+# The AppHealthCheckFailed and AppHealthCheckStale alerts watch this job.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: app-health-check
+  namespace: app
+spec:
+  schedule: "*/5 * * * *"
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 30
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: healthcheck
+              image: curlimages/curl:8.10.1
+              command:
+                - sh
+                - -c
+                - |
+                  set -e
+                  code=$(curl -s -o /dev/null -w "%{http_code}" http://app-app.app.svc.cluster.local/healthz.php)
+                  echo "healthz returned $code"
+                  if [ "$code" != "200" ]; then exit 1; fi

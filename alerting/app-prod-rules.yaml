@@ -1,0 +1,77 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: app-prod-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: app-prod.rules
+      rules:
+        - alert: AppProdHostUnreachable
+          expr: sum(up{job=~"prod-host-.*"}) == 0
+          for: 3m
+          labels: { severity: critical, team: app, service: app-prod }
+          annotations:
+            summary: "App production server unreachable: all exporters down"
+        - alert: AppProdTunnelDown
+          expr: (sum(cloudflared_tunnel_ha_connections{host="prod-host"}) or vector(0)) < 1
+          for: 2m
+          labels: { severity: critical, team: app, service: app-prod }
+          annotations:
+            summary: "App (app.example.com) tunnel has 0 connections: site unreachable"
+        - alert: AppProdTunnelDegraded
+          expr: sum(cloudflared_tunnel_ha_connections{host="prod-host"}) < 2
+          for: 10m
+          labels: { severity: warning, team: app, service: app-prod }
+          annotations:
+            summary: "App tunnel has only {{ $value }} connection(s)"
+        - alert: AppProdApacheDown
+          expr: apache_up{host="prod-host"} == 0
+          for: 2m
+          labels: { severity: critical, team: app, service: app-prod }
+          annotations:
+            summary: "App web server (Apache) is down: app.example.com failing"
+        - alert: AppProd5xxSpike
+          expr: sum(increase(cloudflared_tunnel_response_by_code{host="prod-host", status_code=~"5.."}[10m])) > 10
+          for: 2m
+          labels: { severity: critical, team: app, service: app-prod }
+          annotations:
+            summary: "More than 10 server errors (5xx) on app.example.com in 10 minutes"
+        - alert: AppProd5xxErrors
+          expr: sum(increase(cloudflared_tunnel_response_by_code{host="prod-host", status_code=~"5.."}[10m])) > 3
+          for: 5m
+          labels: { severity: warning, team: app, service: app-prod }
+          annotations:
+            summary: "Server errors (5xx) on app.example.com: {{ $value | printf \"%.0f\" }} in 10 minutes"
+        - alert: AppProdDiskHigh
+          expr: 1 - node_filesystem_avail_bytes{host="prod-host", mountpoint="/"} / node_filesystem_size_bytes{host="prod-host", mountpoint="/"} > 0.85
+          for: 15m
+          labels: { severity: warning, team: app, service: app-prod }
+          annotations:
+            summary: "App production disk above 85% ({{ $value | humanizePercentage }})"
+        - alert: AppProdDiskCritical
+          expr: 1 - node_filesystem_avail_bytes{host="prod-host", mountpoint="/"} / node_filesystem_size_bytes{host="prod-host", mountpoint="/"} > 0.95
+          for: 5m
+          labels: { severity: critical, team: app, service: app-prod }
+          annotations:
+            summary: "App production disk above 95%: app and database at risk"
+        - alert: AppProdMemoryLow
+          expr: node_memory_MemAvailable_bytes{host="prod-host"} / node_memory_MemTotal_bytes{host="prod-host"} < 0.15
+          for: 10m
+          labels: { severity: warning, team: app, service: app-prod }
+          annotations:
+            summary: "App production memory below 15% available ({{ $value | humanizePercentage }})"
+        - alert: AppProdMemoryCritical
+          expr: node_memory_MemAvailable_bytes{host="prod-host"} / node_memory_MemTotal_bytes{host="prod-host"} < 0.05
+          for: 5m
+          labels: { severity: critical, team: app, service: app-prod }
+          annotations:
+            summary: "App production memory below 5%: risk of OOM kills"
+        - alert: AppProdExporterDown
+          expr: up{job=~"prod-host-.*"} == 0
+          for: 5m
+          labels: { severity: warning, team: app, service: app-prod }
+          annotations:
+            summary: "App production exporter {{ $labels.job }} not reachable"

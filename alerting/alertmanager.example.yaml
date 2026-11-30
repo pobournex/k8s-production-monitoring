@@ -1,0 +1,29 @@
+# Example Alertmanager config. Keys and URLs are placeholders, never commit real ones.
+# Illustrates the routing described in the README; adapt to your chart values.
+route:
+  receiver: discord
+  group_by: [alertname, service]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - receiver: "null"
+      matchers: [alertname=~"Watchdog|InfoInhibitor"]
+    - receiver: pagerduty
+      matchers: [severity="critical", team="app"]
+      continue: true          # then also post to Discord
+    - receiver: discord
+inhibit_rules:
+  - source_matchers: [severity="critical"]
+    target_matchers: [severity="warning"]
+    equal: [alertname, namespace]
+receivers:
+  - name: "null"
+  - name: pagerduty
+    pagerduty_configs:
+      - routing_key_file: /etc/alertmanager/secrets/pagerduty/routing_key   # mounted from a Kubernetes Secret
+        send_resolved: true
+  - name: discord
+    discord_configs:
+      - webhook_url: "https://discord.com/api/webhooks/<ID>/<TOKEN>"        # injected at deploy time, not stored in git
+        send_resolved: true

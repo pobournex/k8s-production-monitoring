@@ -31,21 +31,48 @@ flowchart LR
 | Production network path | Cloudflare tunnel metrics (2000) | Real visitor requests, status codes, HA connections (4 = healthy, 0 = site down) |
 | Kubernetes lab app | kube-state-metrics, cAdvisor | Ready pods, restarts, failed jobs, CPU, memory, network |
 | Ingress | ingress-nginx metrics + ServiceMonitor | Request, error and latency data |
+| Database backups | last-success timestamp metric | Alert if no successful backup in 26 hours, or the metric is missing |
 
 Dashboards: an **App Overview** board with a namespace dropdown (Pods Ready, Restarts 1h, Failed Jobs, time since last health check, CPU/memory/network per pod) and a **Production** board for the real app.
 
 ## Alert rules
 
-Six rules, loaded as a `PrometheusRule` (label `release: monitoring` so Prometheus picks it up):
+18 rules in three `PrometheusRule` objects (label `release: monitoring` so Prometheus picks them up). All are in [`alerting/`](alerting/).
+
+**Lab app on Kubernetes** ([`app-rules.yaml`](alerting/app-rules.yaml))
 
 | Alert | Fires when | For | Severity |
 | --- | --- | --- | --- |
 | AppDown | 0 ready app pods | 2m | critical |
 | AppCrashLooping | more than 3 restarts in 15m | 5m | critical |
-| HealthCheckStale | no successful health check in 15m | 5m | critical |
+| AppHealthCheckStale | no successful health check in 15m | 5m | critical |
 | AppDegraded | fewer than 2 ready pods | 5m | warning |
-| HealthCheckFailed | any failed health-check job | 1m | warning |
-| MemoryNearLimit | pod above 90% of its memory limit | 10m | warning |
+| AppHealthCheckFailed | any failed health-check job | 1m | warning |
+| AppMemoryNearLimit | pod above 90% of its memory limit | 10m | warning |
+
+**Production host** ([`app-prod-rules.yaml`](alerting/app-prod-rules.yaml))
+
+| Alert | Fires when | For | Severity |
+| --- | --- | --- | --- |
+| AppProdHostUnreachable | all production exporters down | 3m | critical |
+| AppProdTunnelDown | tunnel has 0 connections | 2m | critical |
+| AppProdApacheDown | Apache exporter reports down | 2m | critical |
+| AppProd5xxSpike | more than 10 5xx responses in 10m | 2m | critical |
+| AppProdDiskCritical | root disk above 95% | 5m | critical |
+| AppProdMemoryCritical | available memory below 5% | 5m | critical |
+| AppProdTunnelDegraded | fewer than 2 tunnel connections | 10m | warning |
+| AppProd5xxErrors | more than 3 5xx responses in 10m | 5m | warning |
+| AppProdDiskHigh | root disk above 85% | 15m | warning |
+| AppProdMemoryLow | available memory below 15% | 10m | warning |
+| AppProdExporterDown | any single exporter unreachable | 5m | warning |
+
+**Backups** ([`app-backup-rules.yaml`](alerting/app-backup-rules.yaml))
+
+| Alert | Fires when | For | Severity |
+| --- | --- | --- | --- |
+| AppProdBackupStale | no successful database backup in 26h, or metric absent | 15m | warning |
+
+Each tier has a warning that fires early and a critical that fires later (disk, memory, 5xx, tunnel), so there is time to act before a page.
 
 ## Routing
 
@@ -96,17 +123,20 @@ kubectl -n monitoring exec alertmanager-<release>-alertmanager-0 -c alertmanager
 
 I have not done these, and they are not claimed above:
 
-- Alerts on the production app itself (tunnel down, Apache down, 5xx spike, disk and memory thresholds)
 - A MariaDB exporter, per-VM Proxmox metrics, and Apache logs in Loki
 - SLOs and burn-rate alerts
 - A GitOps pipeline for the lab app (it is applied by hand today)
 - Replicated storage
+- Alert thresholds tuned against real baselines (the values above are first-pass defaults)
 
-## Repository layout (planned)
+## Repository layout
 
 ```
-alerting/    PrometheusRule and Alertmanager routing (keys are placeholders)
-dashboards/  Grafana dashboard JSON
+alerting/    PrometheusRule files (18 alerts) and an example Alertmanager config
+config/      Helm values for persistent storage, and the health-check CronJob
 scrape/      additional scrape config for the production exporters
+dashboards/  Grafana dashboard JSON (to add)
 docs/        screenshots, runbook notes
 ```
+
+All names, domains and addresses in this repo are placeholders. Real keys and webhook URLs are never committed.

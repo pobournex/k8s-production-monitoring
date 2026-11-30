@@ -1,0 +1,17 @@
+# Helm values for kube-prometheus-stack: scrape the production host's exporters.
+# Addresses are placeholders. Apply with: helm upgrade monitoring ... -f scrape/prod-host-scrape.yaml
+prometheus:
+  prometheusSpec:
+    additionalScrapeConfigs:
+      - job_name: prod-host-node
+        static_configs:
+          - targets: ['10.0.0.10:9100']
+            labels: { host: prod-host, app: app-prod }
+      - job_name: prod-host-apache
+        static_configs:
+          - targets: ['10.0.0.10:9117']
+            labels: { host: prod-host, app: app-prod }
+      - job_name: prod-host-cloudflared
+        static_configs:
+          - targets: ['10.0.0.10:2000']
+            labels: { host: prod-host, app: app-prod }

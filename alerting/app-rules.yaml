@@ -1,0 +1,47 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: app-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: app.rules
+      rules:
+        - alert: AppDown
+          expr: (sum(kube_pod_status_ready{namespace="app", condition="true", pod=~"app-app-.*"}) or vector(0)) < 1
+          for: 2m
+          labels: { severity: critical, team: app }
+          annotations:
+            summary: "App is DOWN: no ready pods"
+        - alert: AppDegraded
+          expr: sum(kube_pod_status_ready{namespace="app", condition="true", pod=~"app-app-.*"}) < 2
+          for: 5m
+          labels: { severity: warning, team: app }
+          annotations:
+            summary: "App running with fewer than 2 ready pods"
+        - alert: AppCrashLooping
+          expr: increase(kube_pod_container_status_restarts_total{namespace="app"}[15m]) > 3
+          for: 5m
+          labels: { severity: critical, team: app }
+          annotations:
+            summary: "App pod {{ $labels.pod }} is crash-looping"
+        - alert: AppHealthCheckFailed
+          expr: kube_job_status_failed{namespace="app"} > 0
+          for: 1m
+          labels: { severity: warning, team: app }
+          annotations:
+            summary: "App health-check job {{ $labels.job_name }} failed"
+        - alert: AppHealthCheckStale
+          expr: time() - max(kube_job_status_completion_time{namespace="app"}) > 900
+          for: 5m
+          labels: { severity: critical, team: app }
+          annotations:
+            summary: "No successful App health check in 15+ minutes"
+        - alert: AppMemoryNearLimit
+          expr: max by (pod) (container_memory_working_set_bytes{namespace="app", container="app-app"}) / max by (pod) (kube_pod_container_resource_limits{namespace="app", container="app-app", resource="memory"}) > 0.9
+          for: 10m
+          labels: { severity: warning, team: app }
+          annotations:
+            summary: "App pod {{ $labels.pod }} above 90% of memory limit"
