@@ -1,159 +1,142 @@
-# SRE Take-Home Assignment
+# Production Monitoring and Incident Response on K3s
 
-## Quickstart
+End-to-end monitoring for a real, public finance web app that I built and run, on a 3-node K3s homelab cluster: external uptime checks, Prometheus metrics, Grafana dashboards, and alerts that page through PagerDuty or post to Discord. Built over four days in September 2026, with every incident and fix written down.
 
-Deployed on my existing multi-node K3s homelab cluster (Proxmox), in the
-`sre-lab` namespace.
-
-1. Both the web app and CronJob run from a single image,
-   `pobour/sre-app:v1`, pulled directly from Docker Hub — no local
-   registry or image-loading step required. The CronJob uses the same
-   image with an entrypoint command override rather than a separate
-   image, keeping the build/publish surface to one artifact.
-2. Apply the manifests:
-   ```
-   kubectl apply -f k8s/
-   ```
-3. The CronJob runs every 4 hours (`0 */4 * * *`, 6 runs/day). To
-   populate data immediately instead of waiting on the schedule:
-   ```
-   kubectl create job --from=cronjob/system-info-collector manual-test-1 -n sre-lab
-   ```
-4. Get the LoadBalancer IP assigned by MetalLB for `webapp-service`
-   (currently `192.168.40.156` on my cluster):
-   ```
-   kubectl get svc -n sre-lab
-   ```
-5. Visit `http://192.168.40.156` in a normal browser — no port-forwarding
-   or in-cluster access required.
-
-   **Note:** this is a private IP on my home network, reachable only
-   while my homelab is powered on and you're on the same network (e.g.
-   during a live screen-share). It is not reachable from the public
-   internet. See "Reproducing this on a different cluster" below for
-   how to run this independently.
+> **Status.** Alerting and paging were tested end to end, and PagerDuty delivered push and SMS pages during its trial period. The trial has ended, so PagerDuty paging is not running permanently. Items I have not built are listed at the bottom.
 
 ## Architecture
 
-- **Web app** (`webapp-service`) — reads the latest system info snapshot
-  and the CronJob's last run time from Redis and displays them on a
-  simple dashboard. Runs from `pobour/sre-app:v1`.
-- **CronJob** — runs every 4 hours (`0 */4 * * *`), gathers system
-  metrics (CPU, memory, disk, load average, uptime), and writes them to
-  Redis along with a timestamp. Uses the same `pobour/sre-app:v1` image
-  as the web app, with a different entrypoint command — one image, two
-  roles.
-- **Redis** — backend data store shared between the CronJob and the web
-  app, exposed internally via a `ClusterIP` Service on port 6379.
-- **MetalLB** — provides a real LoadBalancer IP on the local subnet
-  (`192.168.40.0/24`), so `webapp-service` is reachable directly by IP
-  from any browser on the network — no NodePort or port-forwarding
-  needed.
-- **HorizontalPodAutoscaler** — targets the web app Deployment, scaling
-  from 2 up to 10 replicas at 70% average CPU utilization, backed by a
-  real `metrics-server` install (`kubectl top nodes` confirmed working).
-  Web app resource requests/limits: `cpu: 100m/200m`,
-  `memory: 128Mi/256Mi`.
-
-## Architecture trade-offs
-
-- **LoadBalancer (MetalLB) over NodePort/Ingress**: since MetalLB was
-  already operational on this cluster, a `LoadBalancer` Service gives a
-  clean, real IP on the local network — closer to how this would work in
-  a cloud environment (where `LoadBalancer` provisions a real external
-  IP) than a NodePort, which requires knowing a node's address and an
-  arbitrary high port.
-- **Docker Hub over a self-hosted registry**: my cluster is multi-node,
-  so images built on one machine aren't automatically visible to every
-  node. Rather than standing up and maintaining a local registry (with
-  the added step of marking it "insecure" on every node), I pushed the
-  image to Docker Hub (`pobour/sre-app:v1`), which every node can pull
-  from directly with no extra configuration. Simpler for this exercise,
-  though a private registry would be the better choice for anything
-  containing proprietary code.
-- **One shared image for both web app and CronJob**: rather than
-  building and publishing two separate images, both the web app and the
-  CronJob run from `pobour/sre-app:v1`, with the CronJob overriding the
-  container's entrypoint command to run the collector script instead of
-  the web server. This keeps the build/publish surface to a single
-  artifact and avoids version drift between the two components.
-- **CronJob every 4 hours over a tighter interval**: satisfies "several
-  times a day" (6 runs/day) without generating excessive load or noise
-  for what's ultimately a lightweight system-info snapshot.
-- **Redis with ephemeral storage, no PVC**: the app only ever needs the
-  *latest* snapshot plus the last run time, not historical data. If the
-  Redis pod restarts, the next CronJob run repopulates it within minutes
-  — there's no meaningful data loss risk for this use case, so I chose
-  not to add PVC complexity that wouldn't change the app's actual
-  behavior. I'd reconsider this if the app needed to retain history.
-- **HPA on CPU utilization**: the standard, simplest scaling signal,
-  paired with real resource requests on the web app Deployment (required
-  for the HPA to calculate utilization %). Verified with `metrics-server`
-  actually reporting live metrics rather than just applying the YAML and
-  assuming it works.
-
-## Proving the scaling requirement
-
-Rather than just showing the HPA YAML, I generated real load against the
-web app's Service using a throwaway `busybox` pod running a tight `wget`
-loop, and watched CPU utilization climb well past the 70% target and
-replicas scale up from the baseline of 2:
-
-```
-NAME         REFERENCE           TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
-webapp-hpa   Deployment/webapp   cpu: 1%/70%     2         10        2          44h
-webapp-hpa   Deployment/webapp   cpu: 67%/70%    2         10        2          44h
-webapp-hpa   Deployment/webapp   cpu: 165%/70%   2         10        2          44h
-webapp-hpa   Deployment/webapp   cpu: 163%/70%   2         10        4          44h
+```mermaid
+flowchart LR
+    UR["UptimeRobot<br/>5-min checks, 4 public URLs"] --> GF["Mail filter<br/>(DOWN / UP subjects)"] --> PD["PagerDuty<br/>push + SMS, auto-resolve"]
+    PROD["Production app container<br/>Apache, MariaDB, 3 exporters"] --> P["Prometheus<br/>10Gi PVC, 15-day retention"]
+    LAB["K8s lab copy of the app<br/>2 pods + MariaDB"] --> P
+    P --> G["Grafana<br/>app overview + production boards"]
+    P --> AM["Alertmanager<br/>2 replicas, routes by severity"]
+    AM -- "critical, team=app" --> PD
+    AM -- "all alerts, incl. warnings" --> D["Discord #alerts"]
 ```
 
-CPU utilization crossed the 70% target (peaking at 165%), and the HPA
-responded by scaling the Deployment from 2 to 4 replicas.
+- **Production** runs in a Proxmox LXC (Apache, PHP, MariaDB) behind a Cloudflare Tunnel. It is the source of truth and holds all real user data.
+- **The Kubernetes copy** is the same app rebuilt as manifests, used as a monitoring and performance lab. It has no real users and holds only the schema.
+- **Monitoring stack:** kube-prometheus-stack 82.2.0 (Helm), Prometheus and Alertmanager on persistent volumes pinned to worker nodes.
 
-## The "I completed the assignment" comment
+## What is monitored
 
-Placed as a header comment at the top of `app/app.py`:
-`# I completed the assignment`
+| Layer | Source | Gives |
+| --- | --- | --- |
+| Public availability | UptimeRobot, 5-minute checks on 4 URLs | Outside-in view; catches a dead cluster that in-cluster tools cannot report |
+| Production host | node exporter (9100) | CPU, memory, disk, network |
+| Production web server | Apache exporter (9117) with mod_status | Requests, busy/idle workers, bytes sent |
+| Production network path | Cloudflare tunnel metrics (2000) | Real visitor requests, status codes, HA connections (4 = healthy, 0 = site down) |
+| Kubernetes lab app | kube-state-metrics, cAdvisor | Ready pods, restarts, failed jobs, CPU, memory, network |
+| Ingress | ingress-nginx metrics + ServiceMonitor | Request, error and latency data |
+| Database backups | last-success timestamp metric | Alert if no successful backup in 26 hours, or the metric is missing |
 
-## Difficulties / notes
+Dashboards: an **App Overview** board with a namespace dropdown (Pods Ready, Restarts 1h, Failed Jobs, time since last health check, CPU/memory/network per pod) and a **Production** board for the real app.
 
-- **HPA metrics pipeline**: had to confirm `metrics-server` was actually
-  active on the K3s cluster and that the web app Deployment had explicit
-  CPU resource requests (`100m`) set — without both of these, the HPA
-  can't calculate a utilization percentage at all, and it silently shows
-  no useful data rather than erroring clearly.
-- **Service discovery between components**: rather than hardcoding pod
-  IPs (which change on every restart), configured the CronJob and Flask
-  app to reach Redis via Kubernetes' internal DNS
-  (`redis-service.sre-lab.svc.cluster.local`), so the connection stays
-  stable regardless of which node or IP the Redis pod lands on.
+## Alert rules
 
-## Reproducing this on a different cluster
+18 rules in three `PrometheusRule` objects (label `release: monitoring` so Prometheus picks them up). All are in [`alerting/`](alerting/).
 
-The `webapp-service` Service is `type: LoadBalancer`, provisioned by
-MetalLB on my home network's subnet (`192.168.40.0/24`). This works
-cleanly in my environment, but a `LoadBalancer` Service will stay stuck
-in `Pending` on any cluster that doesn't have a compatible load balancer
-controller (e.g. a plain `kind`/`minikube` cluster, or a different
-homelab without MetalLB configured).
+**Lab app on Kubernetes** ([`app-rules.yaml`](alerting/app-rules.yaml))
 
-To reproduce this on another cluster without MetalLB, either:
+| Alert | Fires when | For | Severity |
+| --- | --- | --- | --- |
+| AppDown | 0 ready app pods | 2m | critical |
+| AppCrashLooping | more than 3 restarts in 15m | 5m | critical |
+| AppHealthCheckStale | no successful health check in 15m | 5m | critical |
+| AppDegraded | fewer than 2 ready pods | 5m | warning |
+| AppHealthCheckFailed | any failed health-check job | 1m | warning |
+| AppMemoryNearLimit | pod above 90% of its memory limit | 10m | warning |
 
-- Change the Service type to `NodePort` and access it via
-  `http://<any-node-ip>:<nodePort>`, or
-- Port-forward directly, which works on any cluster regardless of load
-  balancer setup:
-  ```
-  kubectl port-forward svc/webapp-service 8080:80 -n sre-lab
-  ```
-  then visit `http://localhost:8080`
+**Production host** ([`app-prod-rules.yaml`](alerting/app-prod-rules.yaml))
 
-## AI usage disclosure
+| Alert | Fires when | For | Severity |
+| --- | --- | --- | --- |
+| AppProdHostUnreachable | all production exporters down | 3m | critical |
+| AppProdTunnelDown | tunnel has 0 connections | 2m | critical |
+| AppProdApacheDown | Apache exporter reports down | 2m | critical |
+| AppProd5xxSpike | more than 10 5xx responses in 10m | 2m | critical |
+| AppProdDiskCritical | root disk above 95% | 5m | critical |
+| AppProdMemoryCritical | available memory below 5% | 5m | critical |
+| AppProdTunnelDegraded | fewer than 2 tunnel connections | 10m | warning |
+| AppProd5xxErrors | more than 3 5xx responses in 10m | 5m | warning |
+| AppProdDiskHigh | root disk above 85% | 15m | warning |
+| AppProdMemoryLow | available memory below 15% | 10m | warning |
+| AppProdExporterDown | any single exporter unreachable | 5m | warning |
 
-I used an AI assistant (Claude) to help design the architecture, generate
-initial application code and Kubernetes manifests, and think through
-trade-offs (registry strategy for a multi-node cluster, Redis persistence
-approach, exposure method given MetalLB's availability). Prompts used are
-listed in `AI_PROMPTS.md`. I adapted the generated code/config to my own
-cluster's actual state (MetalLB, metrics-server, Docker Hub), tested it,
-and I'm prepared to explain any part of it in detail.
+**Backups** ([`app-backup-rules.yaml`](alerting/app-backup-rules.yaml))
+
+| Alert | Fires when | For | Severity |
+| --- | --- | --- | --- |
+| AppProdBackupStale | no successful database backup in 26h, or metric absent | 15m | warning |
+
+Each tier has a warning that fires early and a critical that fires later (disk, memory, 5xx, tunnel), so there is time to act before a page.
+
+## Routing
+
+- `severity=critical` and `team=app` go to **PagerDuty** (Events API v2), then continue to Discord.
+- Everything else, warnings included, goes to **Discord**.
+- A critical alert **inhibits** the matching warning, so one problem does not page twice.
+- `Watchdog` and `InfoInhibitor` go to a null receiver. K3s in-process components (controller manager, scheduler, proxy, etcd) are disabled in the chart so they do not fire permanent false alerts.
+- Keys live in a Kubernetes Secret entered at a hidden prompt, never in the repo.
+
+**External uptime to paging.** UptimeRobot's free plan cannot call PagerDuty directly, so alerts travel by email: UptimeRobot → mail filter → PagerDuty email integration. Rule 1 triggers on a subject containing `DOWN`, rule 2 resolves on `UP`, and the alert key is a regex capture of the monitor name so the UP mail closes the matching DOWN incident. Unmatched mail creates a generic alert, so nothing is silently dropped.
+
+**Test:** an alert fired by hand from inside Alertmanager produced a PagerDuty SMS and a Discord message.
+
+```bash
+kubectl -n monitoring exec alertmanager-<release>-alertmanager-0 -c alertmanager -- \
+  amtool alert add TestPage severity=critical team=app \
+  --annotation=summary="Test page" --alertmanager.url=http://localhost:9093
+```
+
+## Incidents and what I learned
+
+**1. Both worker nodes NotReady for about 3 days.** A planned shutdown left the K3s workers down, and the monitoring stack stopped with them because its pods lived on those workers. The Grafana replacement stayed Pending because its `local-path` volume was tied to the dead node, and Prometheus had no persistent volume, so its history was wiped on each restart.
+*Fix:* brought the nodes back, added DHCP reservations (they had returned on new IPs), and moved Prometheus and Alertmanager onto persistent volumes pinned to the workers.
+*Lesson:* `local-path` ties data to one node; replicated storage is the long-term fix.
+
+**2. The lab app returned 502 and nobody noticed.** The Cloudflare tunnel still pointed at an old ingress IP, and the hostname had no uptime monitor.
+*Fix:* corrected the tunnel route, pinned the ingress LoadBalancer IP, enabled ingress metrics, and added the hostname to UptimeRobot.
+*Lesson:* every public hostname needs an uptime check.
+
+**3. Certificate stuck for 10 days (HTTP-01).** The domain sits behind a Cloudflare Tunnel, which was also broken, so the Let's Encrypt HTTP-01 challenge could not complete.
+*Fix:* switched to a DNS-01 ClusterIssuer using a scoped Cloudflare API token; the certificate issued in under 2 minutes and renews automatically.
+
+**4. Login page showed a PHP fatal error with a normal 200/302.** The lab container had no database and the config fell back to `localhost`; the error also leaked a DB username and file paths.
+*Fix:* a MariaDB StatefulSet with its own Secret, config read from environment variables, and credentials removed from the image and the Deployment.
+*Lesson:* a 200 or 302 does not mean "working". Use a keyword check.
+
+**5. A single bad field blocked the Alertmanager config.** The Prometheus operator rejected `webhook_url_file` for Discord, which also stopped the Secret from mounting.
+*Fix:* injected the webhook URL from the Secret at deploy time into a temporary file, applied it, and shredded the file.
+*Lesson:* when a Secret does not mount, read the operator logs first.
+
+## Other lessons
+
+- IP addresses drift after reboots: reserve or pin everything something depends on.
+- Four tunnel connections protect the network path, but a single origin server is still a single point of failure.
+- Secrets leak through convenience (plain env vars, config baked into an image). Use hidden prompts, Secrets and `.dockerignore` by default.
+
+## Not built yet
+
+I have not done these, and they are not claimed above:
+
+- A MariaDB exporter, per-VM Proxmox metrics, and Apache logs in Loki
+- SLOs and burn-rate alerts
+- A GitOps pipeline for the lab app (it is applied by hand today)
+- Replicated storage
+- Alert thresholds tuned against real baselines (the values above are first-pass defaults)
+
+## Repository layout
+
+```
+alerting/    PrometheusRule files (18 alerts) and an example Alertmanager config
+config/      Helm values for persistent storage, and the health-check CronJob
+scrape/      additional scrape config for the production exporters
+dashboards/  Grafana dashboard JSON (to add)
+docs/        screenshots, runbook notes
+```
+
+All names, domains and addresses in this repo are placeholders. Real keys and webhook URLs are never committed.
