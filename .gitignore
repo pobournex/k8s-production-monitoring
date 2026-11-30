@@ -1,0 +1,13 @@
+# secrets and local files - never commit
+*.key
+*.pem
+*.secret
+*secret*
+*routing_key*
+*webhook*
+.env
+*.bak
+*.new
+*.orig
+# keep sanitized examples
+!*.example.yaml
