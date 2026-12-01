@@ -1,6 +1,6 @@
 # Production Monitoring and Incident Response on K3s
 
-Production monitoring and alerting for a live, public finance web app that I built and run, on a 3-node K3s homelab cluster: external uptime checks, Prometheus metrics, Grafana dashboards, and alerts that page through PagerDuty or post to Discord. Built over four days in September 2026, with every incident and fix written down.
+Production monitoring and alerting for a live, public finance web app that I built and run, plus a Kubernetes copy of it on a 3-node K3s homelab cluster: external uptime checks, Prometheus metrics, Grafana dashboards, and alerts that page through PagerDuty or post to Discord. Built over four days in September 2026, with every incident and fix written down.
 
 > **Status.** Alerting and paging were tested end to end, and PagerDuty delivered push and SMS pages during its trial period. The trial has ended, so PagerDuty paging is not running permanently. Items I have not built are listed at the bottom.
 
